@@ -2,6 +2,7 @@ package com.karthick.partysync.ui.share
 
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -171,9 +172,14 @@ class ShareUploadViewModel @Inject constructor(
 
         _uiState.update { it.copy(isUploading = true) }
         viewModelScope.launch {
+            val unreadable = mutableListOf<String>()
             withContext(Dispatchers.IO) {
                 for (file in state.files) {
-                    val cached = copyToCache(file) ?: continue
+                    val cached = copyToCache(file)
+                    if (cached == null) {
+                        unreadable += file.displayName
+                        continue
+                    }
                     val sessionId = up2kSessionDao.insert(
                         Up2kSessionEntity(
                             sourceUri = cached.absolutePath,
@@ -197,6 +203,9 @@ class ShareUploadViewModel @Inject constructor(
                         request,
                     )
                 }
+            }
+            if (unreadable.isNotEmpty()) {
+                Toast.makeText(context, "Not uploaded, could not be read: ${unreadable.joinToString()}", Toast.LENGTH_LONG).show()
             }
             _uiState.update { it.copy(isUploading = false, isDone = true) }
         }

@@ -628,56 +628,50 @@ class BrowseViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val items = collectZipItems(server, entries)
-            if (items.isEmpty()) {
-                _uiState.update { it.copy(archiveProgressMessage = null, error = "Nothing to zip") }
+            if (items.isNullOrEmpty()) {
+                val error = if (items == null) "Could not read every folder, so no zip was made" else "Nothing to zip"
+                _uiState.update { it.copy(archiveProgressMessage = null, error = error) }
                 return@launch
             }
             val outDir = File(context.cacheDir, "browse_zips/${UUID.randomUUID()}").apply { mkdirs() }
             val zipFile = File(outDir, name)
-            withContext(Dispatchers.IO) {
+            val unreadable = withContext(Dispatchers.IO) {
                 ZipOutputStream(zipFile.outputStream()).use { zos ->
-                    for (item in items) appendToZip(server, item.sourcePath, item.archivePath, zos)
+                    items.firstOrNull { !copyPartyApi.appendToZip(server, it.sourcePath, it.archivePath, zos) }
                 }
+            }
+            if (unreadable != null) { // an incomplete zip looks like a good backup, so make none
+                outDir.deleteRecursively()
+                _uiState.update {
+                    it.copy(archiveProgressMessage = null, error = "Could not read ${unreadable.archivePath}, so no zip was made")
+                }
+                return@launch
             }
             enqueueUpload(server, zipFile, name, "/$remoteDirPath")
             _uiState.update { it.copy(archiveProgressMessage = null) }
         }
     }
 
-    /** Expands the selection into individual file entries: files as-is, folders recursively via [RemoteFolderScanner]. */
-    private suspend fun collectZipItems(server: ServerProfile, entries: List<RemoteEntry>): List<ZipItem> {
+    /** Expands the selection into file entries, folders recursively via [RemoteFolderScanner]; null if one can't be listed. */
+    private suspend fun collectZipItems(server: ServerProfile, entries: List<RemoteEntry>): List<ZipItem>? {
         val items = mutableListOf<ZipItem>()
         val currentPath = _uiState.value.currentPath
         for (entry in entries) {
             if (entry.isDirectory) {
                 val folderPath = joinPath(currentPath, entry.name)
                 val scan = remoteFolderScanner.scan(server.serverUrl, server.password, folderPath)
-                if (scan is RemoteScanResult.Success) {
-                    scan.files.forEach { file ->
-                        items += ZipItem(
-                            sourcePath = joinPath(folderPath, file.relativePath),
-                            archivePath = "${entry.name}/${file.relativePath}",
-                        )
-                    }
+                if (scan !is RemoteScanResult.Success) return null
+                scan.files.forEach { file ->
+                    items += ZipItem(
+                        sourcePath = joinPath(folderPath, file.relativePath),
+                        archivePath = "${entry.name}/${file.relativePath}",
+                    )
                 }
             } else {
                 items += ZipItem(sourcePath = joinPath(currentPath, entry.name), archivePath = entry.name)
             }
         }
         return items
-    }
-
-    /** Streams one file straight from the network response into a zip entry — no in-memory buffering of the whole file. */
-    private suspend fun appendToZip(server: ServerProfile, sourcePath: String, archivePath: String, zos: ZipOutputStream) {
-        try {
-            copyPartyApi.downloadFile(server.serverUrl, server.password, "", sourcePath) { input ->
-                zos.putNextEntry(ZipEntry(archivePath))
-                input.copyTo(zos)
-                zos.closeEntry()
-            }
-        } catch (e: IOException) {
-            // best-effort: skip this file, keep zipping the rest
-        }
     }
 
     // --- Unzip a selected .zip file into a new subfolder named after it ---
@@ -787,4 +781,20 @@ class BrowseViewModel @Inject constructor(
         _uiState.value.servers.find { it.id == _uiState.value.selectedServerId }
 
     private fun joinPath(base: String, name: String) = if (base.isEmpty()) name else "$base/$name"
+}
+
+/** Streams one file straight from the network response into a zip entry, without buffering it whole. False if it failed. */
+internal suspend fun CopyPartyApi.appendToZip(
+    server: ServerProfile,
+    sourcePath: String,
+    archivePath: String,
+    zos: ZipOutputStream,
+): Boolean = try {
+    downloadFile(server.serverUrl, server.password, "", sourcePath) { input ->
+        zos.putNextEntry(ZipEntry(archivePath))
+        input.copyTo(zos)
+        zos.closeEntry()
+    } is CopyPartyResult.Success
+} catch (e: IOException) {
+    false
 }

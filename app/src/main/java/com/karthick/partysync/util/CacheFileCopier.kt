@@ -13,11 +13,13 @@ import java.util.UUID
  */
 fun copyToCache(context: Context, uri: Uri, displayName: String, subDir: String): File? = try {
     val dir = File(context.cacheDir, subDir).apply { mkdirs() }
-    val dest = File(dir, "${UUID.randomUUID()}_$displayName")
+    val dest = File(dir, "${UUID.randomUUID()}_${displayName.replace('/', '_')}")
     context.contentResolver.openInputStream(uri)?.use { input ->
         dest.outputStream().use { output -> input.copyTo(output) }
     }
     if (dest.exists()) dest else null
 } catch (e: IOException) {
+    null
+} catch (e: SecurityException) { // the sharing app withdrew access
     null
 }
